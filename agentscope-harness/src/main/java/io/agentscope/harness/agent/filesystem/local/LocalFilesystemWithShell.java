@@ -20,12 +20,17 @@ import io.agentscope.harness.agent.filesystem.model.ExecuteResponse;
 import io.agentscope.harness.agent.filesystem.sandbox.AbstractSandboxFilesystem;
 import io.agentscope.harness.agent.store.NamespaceFactory;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -237,15 +242,26 @@ public class LocalFilesystemWithShell extends LocalFilesystem implements Abstrac
 
             Process proc = pb.start();
 
-            boolean finished = proc.waitFor(effectiveTimeout, TimeUnit.SECONDS);
+            ExecutorService drainer =
+                    Executors.newFixedThreadPool(
+                            2,
+                            r -> {
+                                Thread t = new Thread(r, "local-shell-drain-" + sandboxId);
+                                t.setDaemon(true);
+                                return t;
+                            });
 
-            String stdout =
-                    new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            String stderr =
-                    new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+            Future<String> stdoutFuture =
+                    drainer.submit(() -> readStream(proc.getInputStream(), maxOutputBytes));
+            Future<String> stderrFuture =
+                    drainer.submit(() -> readStream(proc.getErrorStream(), maxOutputBytes));
+            drainer.shutdown();
+
+            boolean finished = proc.waitFor(effectiveTimeout, TimeUnit.SECONDS);
 
             if (!finished) {
                 proc.destroyForcibly();
+                drainer.shutdownNow();
                 String msg;
                 if (timeoutSeconds != null) {
                     msg =
@@ -262,6 +278,9 @@ public class LocalFilesystemWithShell extends LocalFilesystem implements Abstrac
                 }
                 return new ExecuteResponse(msg, 124, false);
             }
+
+            String stdout = stdoutFuture.get();
+            String stderr = stderrFuture.get();
 
             StringBuilder output = new StringBuilder();
             if (stdout != null && !stdout.isEmpty()) {
@@ -296,7 +315,7 @@ public class LocalFilesystemWithShell extends LocalFilesystem implements Abstrac
 
             return new ExecuteResponse(outputStr, exitCode, truncated);
 
-        } catch (IOException | InterruptedException e) {
+        } catch (IOException | InterruptedException | ExecutionException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
@@ -330,5 +349,29 @@ public class LocalFilesystemWithShell extends LocalFilesystem implements Abstrac
             log.warn("Failed to create namespace directory {}: {}", namespaced, e.getMessage());
         }
         return namespaced;
+    }
+
+    /**
+     * Reads an InputStream into a String, truncating at {@code maxBytes}.
+     */
+    private static String readStream(InputStream in, int maxBytes) {
+        try {
+            byte[] buf = new byte[maxBytes];
+            int total = 0;
+            int read;
+            while (total < maxBytes && (read = in.read(buf, total, maxBytes - total)) != -1) {
+                total += read;
+            }
+            // Drain remaining bytes to prevent blocking
+            if (total == maxBytes) {
+                byte[] discard = new byte[8192];
+                while (in.read(discard) != -1) {
+                    // discard
+                }
+            }
+            return new String(buf, 0, total, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
     }
 }
