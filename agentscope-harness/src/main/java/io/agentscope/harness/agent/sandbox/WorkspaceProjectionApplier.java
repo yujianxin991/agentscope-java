@@ -26,8 +26,10 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 
@@ -60,6 +62,7 @@ public final class WorkspaceProjectionApplier {
         Map<String, Path> projectedFiles = collectProjectedFiles(entries);
         List<Map.Entry<String, Path>> ordered = new ArrayList<>(projectedFiles.entrySet());
         ordered.sort(Comparator.comparing(Map.Entry::getKey));
+        List<String> probePaths = collectProbePaths(ordered);
 
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -84,7 +87,7 @@ public final class WorkspaceProjectionApplier {
         }
 
         String hash = bytesToHex(digest.digest());
-        return new ProjectionPayload(hash, baos.toByteArray(), ordered.size());
+        return new ProjectionPayload(hash, baos.toByteArray(), ordered.size(), probePaths);
     }
 
     private static void collectProjectionEntries(
@@ -137,6 +140,22 @@ public final class WorkspaceProjectionApplier {
         return path.replace('\\', '/');
     }
 
+    private static List<String> collectProbePaths(List<Map.Entry<String, Path>> ordered) {
+        Set<String> paths = new LinkedHashSet<>();
+        for (Map.Entry<String, Path> file : ordered) {
+            String rel = normalizePath(file.getKey());
+            while (rel.startsWith("./")) {
+                rel = rel.substring(2);
+            }
+            if (rel.isBlank()) {
+                continue;
+            }
+            int slash = rel.indexOf('/');
+            paths.add(slash >= 0 ? rel.substring(0, slash) : rel);
+        }
+        return List.copyOf(paths);
+    }
+
     private static String bytesToHex(byte[] bytes) {
         StringBuilder sb = new StringBuilder(bytes.length * 2);
         for (byte b : bytes) {
@@ -151,6 +170,8 @@ public final class WorkspaceProjectionApplier {
      * @param hash deterministic hash over projected file paths and bytes
      * @param tarBytes tar archive containing projected files
      * @param fileCount number of projected files
+     * @param probePaths top-level workspace paths expected after hydrate
      */
-    public record ProjectionPayload(String hash, byte[] tarBytes, int fileCount) {}
+    public record ProjectionPayload(
+            String hash, byte[] tarBytes, int fileCount, List<String> probePaths) {}
 }

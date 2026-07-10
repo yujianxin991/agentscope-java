@@ -19,6 +19,7 @@ import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.harness.agent.sandbox.snapshot.SandboxSnapshot;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -51,6 +52,9 @@ public abstract class AbstractBaseSandbox implements Sandbox {
 
     /** Default timeout in seconds for workspace probing commands. */
     private static final int PROBE_TIMEOUT_SECONDS = 10;
+
+    private static final String WORKSPACE_PROJECTION_MARKER =
+            ".agentscope/workspace-projection.sha256";
 
     private final SandboxState state;
     private final WorkspaceSpecApplier workspaceSpecApplier;
@@ -270,7 +274,8 @@ public abstract class AbstractBaseSandbox implements Sandbox {
         if (payload == null) {
             return;
         }
-        if (Objects.equals(payload.hash(), state.getWorkspaceProjectionHash())) {
+        if (Objects.equals(payload.hash(), state.getWorkspaceProjectionHash())
+                && isWorkspaceProjectionCurrent(payload)) {
             log.debug("[sandbox] Workspace projection unchanged, skipping");
             return;
         }
@@ -278,11 +283,100 @@ public abstract class AbstractBaseSandbox implements Sandbox {
             try (InputStream archive = new ByteArrayInputStream(payload.tarBytes())) {
                 doHydrateWorkspace(archive);
             }
+            writeWorkspaceProjectionMarker(payload.hash());
         }
         state.setWorkspaceProjectionHash(payload.hash());
         log.debug(
                 "[sandbox] Workspace projection applied: files={}, hash={}",
                 payload.fileCount(),
                 payload.hash());
+    }
+
+    private boolean isWorkspaceProjectionCurrent(
+            WorkspaceProjectionApplier.ProjectionPayload payload) {
+        if (payload.fileCount() <= 0) {
+            return true;
+        }
+        return workspaceProjectionMarkerMatches(payload.hash())
+                && workspaceProjectionProbePathsExist(payload.probePaths());
+    }
+
+    private boolean workspaceProjectionMarkerMatches(String hash) {
+        String marker = workspacePath(WORKSPACE_PROJECTION_MARKER);
+        String command =
+                "test \"$(cat "
+                        + shellSingleQuote(marker)
+                        + " 2>/dev/null)\" = "
+                        + shellSingleQuote(hash);
+        try {
+            ExecResult result = doExec(null, command, PROBE_TIMEOUT_SECONDS);
+            return result.ok();
+        } catch (Exception e) {
+            log.debug("[sandbox] Workspace projection marker missing or stale: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean workspaceProjectionProbePathsExist(List<String> probePaths) {
+        if (probePaths == null || probePaths.isEmpty()) {
+            return true;
+        }
+        StringBuilder command = new StringBuilder();
+        boolean first = true;
+        for (String probePath : probePaths) {
+            if (probePath == null || probePath.isBlank()) {
+                continue;
+            }
+            if (!first) {
+                command.append(" && ");
+            }
+            command.append("test -e ").append(shellSingleQuote(workspacePath(probePath)));
+            first = false;
+        }
+        if (first) {
+            return true;
+        }
+        try {
+            ExecResult result = doExec(null, command.toString(), PROBE_TIMEOUT_SECONDS);
+            return result.ok();
+        } catch (Exception e) {
+            log.debug("[sandbox] Workspace projection probe path missing: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private void writeWorkspaceProjectionMarker(String hash) throws Exception {
+        String marker = workspacePath(WORKSPACE_PROJECTION_MARKER);
+        doExec(
+                null,
+                "mkdir -p "
+                        + shellSingleQuote(parentDir(marker))
+                        + " && printf '%s\\n' "
+                        + shellSingleQuote(hash)
+                        + " > "
+                        + shellSingleQuote(marker),
+                PROBE_TIMEOUT_SECONDS);
+    }
+
+    private String workspacePath(String relativePath) {
+        String root = getWorkspaceRoot();
+        String rel = relativePath == null ? "" : relativePath;
+        while (rel.startsWith("/")) {
+            rel = rel.substring(1);
+        }
+        return root.endsWith("/") ? root + rel : root + "/" + rel;
+    }
+
+    private static String parentDir(String path) {
+        if (path == null || path.isBlank()) {
+            return "/";
+        }
+        int index = path.lastIndexOf('/');
+        return index > 0 ? path.substring(0, index) : "/";
+    }
+
+    private static String shellSingleQuote(String value) {
+        String safe = value == null ? "" : value;
+        return "'" + safe.replace("'", "'\\''") + "'";
     }
 }
