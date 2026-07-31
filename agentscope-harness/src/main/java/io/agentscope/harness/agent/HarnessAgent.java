@@ -1129,6 +1129,7 @@ public class HarnessAgent implements Agent, AutoCloseable {
         ToolsConfig toolsConfigOverride;
 
         SandboxFilesystemSpec sandboxFilesystemSpec;
+        String inheritedSandboxWorkspaceRoot;
         RemoteFilesystemSpec remoteFilesystemSpec;
         LocalFilesystemSpec localFilesystemSpec;
 
@@ -1918,6 +1919,11 @@ public class HarnessAgent implements Agent, AutoCloseable {
             return this;
         }
 
+        Builder inheritedSandboxWorkspaceRoot(String workspaceRoot) {
+            this.inheritedSandboxWorkspaceRoot = workspaceRoot;
+            return this;
+        }
+
         public Builder disableMemoryTools() {
             this.disableMemoryTools = true;
             return this;
@@ -2138,6 +2144,14 @@ public class HarnessAgent implements Agent, AutoCloseable {
                 sandboxLifecycleMw =
                         new SandboxLifecycleMiddleware(sandboxManager, capturedSandboxFs);
             }
+            String sandboxWorkspaceRoot =
+                    defaultSandboxContext != null
+                                    && defaultSandboxContext.getClientOptions() != null
+                            ? defaultSandboxContext.getClientOptions().getWorkspaceRoot()
+                            : inheritedSandboxWorkspaceRoot != null
+                                            && !inheritedSandboxWorkspaceRoot.isBlank()
+                                    ? inheritedSandboxWorkspaceRoot
+                                    : ShellPathPolicy.SANDBOX_WORKSPACE_PREFIX;
             WorkspaceManager wsManager =
                     new WorkspaceManager(resolvedWorkspace, filesystem, workspaceIndex, nsFactory);
             wsManager.validate();
@@ -2314,8 +2328,7 @@ public class HarnessAgent implements Agent, AutoCloseable {
                 pathNormalizer =
                         WorkspacePathNormalizer.of(resolvedWorkspace.toAbsolutePath().toString());
             } else if (filesystem instanceof AbstractSandboxFilesystem) {
-                pathNormalizer =
-                        WorkspacePathNormalizer.of(ShellPathPolicy.SANDBOX_WORKSPACE_PREFIX);
+                pathNormalizer = WorkspacePathNormalizer.of(sandboxWorkspaceRoot);
             } else {
                 pathNormalizer =
                         WorkspacePathNormalizer.of(resolvedWorkspace.toAbsolutePath().toString());
@@ -2482,15 +2495,9 @@ public class HarnessAgent implements Agent, AutoCloseable {
                             io.agentscope.harness.agent.skill.runtime.ShellPathPolicy
                                     .localWithShell(resolvedWorkspace);
                 } else if (filesystem instanceof SandboxBackedFilesystem) {
-                    String wsPrefix =
-                            defaultSandboxContext != null
-                                            && defaultSandboxContext.getClientOptions() != null
-                                    ? defaultSandboxContext.getClientOptions().getWorkspaceRoot()
-                                    : io.agentscope.harness.agent.skill.runtime.ShellPathPolicy
-                                            .SANDBOX_WORKSPACE_PREFIX;
                     shellPolicy =
                             io.agentscope.harness.agent.skill.runtime.ShellPathPolicy.sandbox(
-                                    wsPrefix);
+                                    sandboxWorkspaceRoot);
                 } else {
                     shellPolicy =
                             io.agentscope.harness.agent.skill.runtime.ShellPathPolicy.noShell();

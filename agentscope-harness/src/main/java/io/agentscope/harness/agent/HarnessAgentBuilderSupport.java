@@ -37,6 +37,7 @@ import io.agentscope.harness.agent.memory.compaction.ToolResultEvictionConfig;
 import io.agentscope.harness.agent.middleware.DynamicSubagentsMiddleware;
 import io.agentscope.harness.agent.middleware.SubagentEntry;
 import io.agentscope.harness.agent.middleware.SubagentsMiddleware;
+import io.agentscope.harness.agent.sandbox.SandboxContext;
 import io.agentscope.harness.agent.subagent.AgentSpecLoader;
 import io.agentscope.harness.agent.subagent.DefaultAgentManager;
 import io.agentscope.harness.agent.subagent.SubagentDeclaration;
@@ -410,6 +411,9 @@ final class HarnessAgentBuilderSupport {
         // See buildGeneralPurposeFactory: propagate the parent's (distributed) state store so the
         // subagent's conversation survives cross-node re-materialization. Null in local defaults.
         final io.agentscope.core.state.AgentStateStore capturedStateStore = b.stateStoreOverride;
+        final io.agentscope.harness.agent.bus.MessageBus capturedMessageBus = b.messageBus;
+        final io.agentscope.harness.agent.bus.AsyncToolRegistry capturedAsyncToolRegistry =
+                b.asyncToolRegistry;
 
         return (RuntimeContext parentRc) -> {
             if (decl.isRemote()) {
@@ -464,10 +468,14 @@ final class HarnessAgentBuilderSupport {
                 sub.generateOptions(capturedGenOpts);
             }
 
-            if (decl.getWorkspaceMode() == WorkspaceMode.SHARED && capturedSharedBackend != null) {
-                sub.abstractFilesystem(capturedSharedBackend);
-            } else if (decl.getWorkspaceMode() != WorkspaceMode.SHARED
-                    && capturedLocalFilesystemSpec != null) {
+            if (decl.getWorkspaceMode() == WorkspaceMode.SHARED) {
+                if (capturedSharedBackend != null) sub.abstractFilesystem(capturedSharedBackend);
+                inheritSandboxWorkspaceRoot(sub, capturedSharedBackend, parentRc);
+                if (capturedMessageBus != null) sub.messageBus(capturedMessageBus);
+                if (capturedAsyncToolRegistry != null) {
+                    sub.asyncToolRegistry(capturedAsyncToolRegistry);
+                }
+            } else if (capturedLocalFilesystemSpec != null) {
                 sub.filesystem(cloneLocalSpecForSubagent(capturedLocalFilesystemSpec));
             }
 
@@ -499,6 +507,19 @@ final class HarnessAgentBuilderSupport {
             sub.middlewares(capturedMiddlewares);
             return sub.build();
         };
+    }
+
+    private static void inheritSandboxWorkspaceRoot(
+            HarnessAgent.Builder child,
+            AbstractFilesystem sharedFilesystem,
+            RuntimeContext parentContext) {
+        if (sharedFilesystem instanceof SandboxBackedFilesystem && parentContext != null) {
+            SandboxContext sandboxContext = parentContext.get(SandboxContext.class);
+            if (sandboxContext != null && sandboxContext.getClientOptions() != null) {
+                child.inheritedSandboxWorkspaceRoot(
+                        sandboxContext.getClientOptions().getWorkspaceRoot());
+            }
+        }
     }
 
     /**

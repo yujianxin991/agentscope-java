@@ -22,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -42,20 +44,28 @@ import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.shutdown.GracefulShutdownMiddleware;
+import io.agentscope.core.skill.AgentSkill;
 import io.agentscope.core.skill.SkillFilter;
+import io.agentscope.core.skill.repository.AgentSkillRepository;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.Toolkit;
+import io.agentscope.harness.agent.bus.AsyncToolRegistry;
+import io.agentscope.harness.agent.bus.MessageBus;
 import io.agentscope.harness.agent.example.support.InMemorySandboxClient;
 import io.agentscope.harness.agent.example.support.InMemorySandboxFilesystemSpec;
 import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
 import io.agentscope.harness.agent.filesystem.local.LocalFilesystem;
 import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
+import io.agentscope.harness.agent.filesystem.sandbox.SandboxBackedFilesystem;
 import io.agentscope.harness.agent.filesystem.spec.RemoteFilesystemSpec;
 import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
 import io.agentscope.harness.agent.middleware.AgentTraceMiddleware;
+import io.agentscope.harness.agent.middleware.HarnessSkillMiddleware;
+import io.agentscope.harness.agent.middleware.SandboxLifecycleMiddleware;
 import io.agentscope.harness.agent.middleware.SubagentEntry;
 import io.agentscope.harness.agent.sandbox.SandboxContext;
+import io.agentscope.harness.agent.sandbox.impl.docker.DockerSandboxClientOptions;
 import io.agentscope.harness.agent.subagent.AgentSpecLoader;
 import io.agentscope.harness.agent.subagent.SubagentDeclaration;
 import io.agentscope.harness.agent.subagent.WorkspaceMode;
@@ -1000,6 +1010,115 @@ class HarnessAgentTest {
                 workspace.normalize(),
                 child.getWorkspaceManager().getWorkspace().normalize(),
                 "shared+no-path: runtime workspace must be mainWorkspace");
+    }
+
+    @Test
+    void sharedSubagent_inheritsParentCoordinationStores() throws Exception {
+        Files.createDirectories(workspace);
+        MessageBus messageBus = mock(MessageBus.class);
+        AsyncToolRegistry asyncToolRegistry = mock(AsyncToolRegistry.class);
+        when(messageBus.inboxDrain(anyString(), anyInt())).thenReturn(Mono.just(List.of()));
+        when(asyncToolRegistry.findStale(anyString(), any())).thenReturn(Mono.just(List.of()));
+
+        HarnessAgent child =
+                createDeclaredSubagent(
+                        "shared-coordination",
+                        HarnessAgent.builder()
+                                .model(stubModel("ok"))
+                                .workspace(workspace)
+                                .messageBus(messageBus)
+                                .asyncToolRegistry(asyncToolRegistry));
+
+        child.call(
+                        userText("hi"),
+                        RuntimeContext.builder().sessionId("shared-child-session").build())
+                .block();
+
+        verify(messageBus).inboxDrain("shared-child-session", 100);
+        verify(asyncToolRegistry).findStale(anyString(), any());
+    }
+
+    @Test
+    void sharedSubagent_inheritsSandboxRootWithoutAnotherLifecycle() throws Exception {
+        Files.createDirectories(workspace);
+        SandboxBackedFilesystem sharedFilesystem = new SandboxBackedFilesystem();
+        HarnessAgent child =
+                createDeclaredSubagent(
+                        "shared-sandbox",
+                        HarnessAgent.builder()
+                                .model(stubModel("ok"))
+                                .workspace(workspace)
+                                .abstractFilesystem(sharedFilesystem)
+                                .skillRepository(databaseSkillRepository()),
+                        sharedFilesystem,
+                        RuntimeContext.builder()
+                                .put(SandboxContext.class, sandboxContext("/root"))
+                                .build());
+
+        assertTrue(
+                renderSkillPrompt(child)
+                        .contains(
+                                "<files-root>/root/.skills-cache/database/db-skill</files-root>"));
+        assertFalse(
+                child.getDelegate().getMiddlewares().stream()
+                        .anyMatch(SandboxLifecycleMiddleware.class::isInstance));
+    }
+
+    private HarnessAgent createDeclaredSubagent(String name, HarnessAgent.Builder parent) {
+        return createDeclaredSubagent(name, parent, null, RuntimeContext.empty());
+    }
+
+    private HarnessAgent createDeclaredSubagent(
+            String name,
+            HarnessAgent.Builder parent,
+            SandboxBackedFilesystem sandboxFilesystem,
+            RuntimeContext parentContext) {
+        SubagentDeclaration declaration =
+                SubagentDeclaration.builder()
+                        .name(name)
+                        .description("shared subagent test")
+                        .workspaceMode(WorkspaceMode.SHARED)
+                        .inlineAgentsBody("You share the parent workspace.")
+                        .build();
+        parent.subagent(declaration);
+        return (HarnessAgent)
+                parent.buildSubagentEntries(workspace, sandboxFilesystem).stream()
+                        .filter(entry -> name.equals(entry.name()))
+                        .findFirst()
+                        .orElseThrow()
+                        .factory()
+                        .create(parentContext);
+    }
+
+    private static SandboxContext sandboxContext(String workspaceRoot) {
+        return SandboxContext.builder()
+                .clientOptions(new DockerSandboxClientOptions().workspaceRoot(workspaceRoot))
+                .build();
+    }
+
+    private static AgentSkillRepository databaseSkillRepository() {
+        AgentSkillRepository repository = mock(AgentSkillRepository.class);
+        when(repository.getAllSkills())
+                .thenReturn(
+                        List.of(
+                                new AgentSkill(
+                                        "db-skill",
+                                        "database skill",
+                                        "Run the database script.",
+                                        Map.of("run.py", "print('ok')"),
+                                        "database")));
+        when(repository.getSource()).thenReturn("database");
+        return repository;
+    }
+
+    private static String renderSkillPrompt(HarnessAgent agent) {
+        HarnessSkillMiddleware middleware =
+                agent.getDelegate().getMiddlewares().stream()
+                        .filter(HarnessSkillMiddleware.class::isInstance)
+                        .map(HarnessSkillMiddleware.class::cast)
+                        .findFirst()
+                        .orElseThrow();
+        return middleware.onSystemPrompt(agent, RuntimeContext.empty(), "").block();
     }
 
     /** Row 5 (built-in general-purpose): runtime root = mainWorkspace. */
