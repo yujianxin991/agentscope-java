@@ -21,6 +21,7 @@ import io.agentscope.core.agui.model.AguiMessage;
 import io.agentscope.core.agui.model.AguiResume;
 import io.agentscope.core.agui.model.AguiToolCall;
 import io.agentscope.core.agui.model.AudioInputContent;
+import io.agentscope.core.agui.model.DocumentInputContent;
 import io.agentscope.core.agui.model.ImageInputContent;
 import io.agentscope.core.agui.model.InputContent;
 import io.agentscope.core.agui.model.InputContentDataSource;
@@ -33,11 +34,13 @@ import io.agentscope.core.agui.model.VideoInputContent;
 import io.agentscope.core.message.AudioBlock;
 import io.agentscope.core.message.Base64Source;
 import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.message.DataBlock;
 import io.agentscope.core.message.ImageBlock;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.Source;
 import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolCallState;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
@@ -46,6 +49,7 @@ import io.agentscope.core.message.VideoBlock;
 import io.agentscope.core.util.JsonException;
 import io.agentscope.core.util.JsonUtils;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,6 +62,13 @@ import java.util.stream.Collectors;
  * message format and AgentScope's internal message format.
  */
 public class AguiMessageConverter {
+
+    /** Metadata entry used to preserve tool-call states across message round trips. */
+    public static final String METADATA_TOOL_CALL_STATES = "toolCallStates";
+
+    /** Metadata entry used to preserve tool-call metadata across message round trips. */
+    public static final String METADATA_TOOL_CALL_METADATA = "toolCallMetadata";
+
     /**
      * Creates a new AguiMessageConverter
      */
@@ -90,11 +101,20 @@ public class AguiMessageConverter {
         // Add tool calls if present (for assistant messages)
         if (aguiMessage.hasToolCalls()) {
             for (AguiToolCall tc : aguiMessage.getToolCalls()) {
-                blocks.add(toToolUseBlock(tc));
+                blocks.add(toToolUseBlock(tc, aguiMessage.getMetadata()));
             }
         }
 
-        return Msg.builder().id(aguiMessage.getId()).role(role).content(blocks).build();
+        Msg.Builder builder = Msg.builder().id(aguiMessage.getId()).role(role).content(blocks);
+        if (!aguiMessage.getMetadata().isEmpty()) {
+            Map<String, Object> metadata = new LinkedHashMap<>(aguiMessage.getMetadata());
+            metadata.remove(METADATA_TOOL_CALL_STATES);
+            metadata.remove(METADATA_TOOL_CALL_METADATA);
+            if (!metadata.isEmpty()) {
+                builder.metadata(metadata);
+            }
+        }
+        return builder.build();
     }
 
     /**
@@ -106,7 +126,11 @@ public class AguiMessageConverter {
     public AguiMessage toAguiMessage(Msg msg) {
         String role = convertRole(msg.getRole());
         StringBuilder content = new StringBuilder();
+        List<InputContent> contentParts = new ArrayList<>();
+        boolean hasStructuredContent = false;
         List<AguiToolCall> toolCalls = new ArrayList<>();
+        Map<String, String> toolCallStates = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> toolCallMetadata = new LinkedHashMap<>();
         String toolCallId = null;
 
         for (ContentBlock block : msg.getContent()) {
@@ -115,8 +139,30 @@ public class AguiMessageConverter {
                     content.append("\n");
                 }
                 content.append(tb.getText());
+                if (tb.getText() != null && !tb.getText().isEmpty()) {
+                    contentParts.add(new TextInputContent(tb.getText()));
+                }
+            } else if (block instanceof ImageBlock image) {
+                contentParts.add(new ImageInputContent(toInputSource(image.getSource()), null));
+                hasStructuredContent = true;
+            } else if (block instanceof AudioBlock audio) {
+                contentParts.add(new AudioInputContent(toInputSource(audio.getSource()), null));
+                hasStructuredContent = true;
+            } else if (block instanceof VideoBlock video) {
+                contentParts.add(new VideoInputContent(toInputSource(video.getSource()), null));
+                hasStructuredContent = true;
+            } else if (block instanceof DataBlock data) {
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("id", data.getId());
+                if (data.getName() != null) {
+                    metadata.put("fileName", data.getName());
+                }
+                contentParts.add(
+                        new DocumentInputContent(toInputSource(data.getSource()), metadata));
+                hasStructuredContent = true;
             } else if (block instanceof ToolUseBlock tub) {
                 toolCalls.add(toAguiToolCall(tub));
+                captureToolUseExtras(tub, toolCallStates, toolCallMetadata);
             } else if (block instanceof ToolResultBlock trb) {
                 toolCallId = trb.getId();
                 // Extract text content from tool result
@@ -131,12 +177,27 @@ public class AguiMessageConverter {
             }
         }
 
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        if (msg.getMetadata() != null) {
+            metadata.putAll(msg.getMetadata());
+        }
+        if (!toolCallStates.isEmpty()) {
+            metadata.put(METADATA_TOOL_CALL_STATES, toolCallStates);
+        }
+        if (!toolCallMetadata.isEmpty()) {
+            metadata.put(METADATA_TOOL_CALL_METADATA, toolCallMetadata);
+        }
+        MessageContent messageContent =
+                hasStructuredContent
+                        ? new MessageContent.Blocks(contentParts)
+                        : content.length() > 0 ? new MessageContent.Text(content.toString()) : null;
         return new AguiMessage(
                 msg.getId(),
                 role,
-                content.length() > 0 ? new MessageContent.Text(content.toString()) : null,
+                messageContent,
                 toolCalls.isEmpty() ? null : toolCalls,
-                toolCallId);
+                toolCallId,
+                metadata);
     }
 
     /**
@@ -266,11 +327,23 @@ public class AguiMessageConverter {
         if (input instanceof VideoInputContent video) {
             return VideoBlock.builder().source(toSource(video.source())).build();
         }
-        //        if (input instanceof DocumentInputContent doc) {
-        //            // AgentScope currently lacks a native DocumentBlock; falling back to
-        // DataBlock
-        //            return DataBlock.builder().source(toSource(doc.source())).build();
-        //        }
+        if (input instanceof DocumentInputContent document) {
+            DataBlock.Builder builder = DataBlock.builder().source(toSource(document.source()));
+            if (document.metadata() != null) {
+                Object id = document.metadata().get("id");
+                Object name = document.metadata().get("name");
+                if (name == null) {
+                    name = document.metadata().get("fileName");
+                }
+                if (id != null && !id.toString().isBlank()) {
+                    builder.id(id.toString());
+                }
+                if (name != null && !name.toString().isBlank()) {
+                    builder.name(name.toString());
+                }
+            }
+            return builder.build();
+        }
         throw new IllegalStateException("Unhandled InputContent type: " + input);
     }
 
@@ -302,13 +375,95 @@ public class AguiMessageConverter {
      * @param tc The AG-UI tool call
      * @return The converted ToolUseBlock
      */
-    private ToolUseBlock toToolUseBlock(AguiToolCall tc) {
+    private ToolUseBlock toToolUseBlock(AguiToolCall tc, Map<String, Object> messageMetadata) {
         Map<String, Object> input = parseJsonArguments(tc.getFunction().getArguments());
-        return ToolUseBlock.builder()
-                .id(tc.getId())
-                .name(tc.getFunction().getName())
-                .input(input)
-                .build();
+        ToolUseBlock.Builder builder =
+                ToolUseBlock.builder()
+                        .id(tc.getId())
+                        .name(tc.getFunction().getName())
+                        .input(input)
+                        .content(tc.getFunction().getArguments());
+        ToolCallState state = resolveToolCallState(tc.getId(), messageMetadata);
+        if (state != null) {
+            builder.state(state);
+        }
+        Map<String, Object> metadata = resolveToolCallMetadata(tc.getId(), messageMetadata);
+        if (!metadata.isEmpty()) {
+            builder.metadata(metadata);
+        }
+        return builder.build();
+    }
+
+    private static void captureToolUseExtras(
+            ToolUseBlock toolUse,
+            Map<String, String> toolCallStates,
+            Map<String, Map<String, Object>> toolCallMetadata) {
+        if (toolUse == null || toolUse.getId() == null || toolUse.getId().isBlank()) {
+            return;
+        }
+        ToolCallState state = toolUse.getState();
+        if (state != null && state != ToolCallState.PENDING) {
+            toolCallStates.put(toolUse.getId(), state.getValue());
+        }
+        if (toolUse.getMetadata() != null && !toolUse.getMetadata().isEmpty()) {
+            toolCallMetadata.put(toolUse.getId(), new LinkedHashMap<>(toolUse.getMetadata()));
+        }
+    }
+
+    private static ToolCallState resolveToolCallState(
+            String toolCallId, Map<String, Object> messageMetadata) {
+        Object raw = readToolCallExtra(toolCallId, messageMetadata, METADATA_TOOL_CALL_STATES);
+        if (raw == null || raw.toString().isBlank()) {
+            return null;
+        }
+        String normalized = raw.toString().trim();
+        for (ToolCallState state : ToolCallState.values()) {
+            if (state.name().equalsIgnoreCase(normalized)
+                    || state.getValue().equalsIgnoreCase(normalized)) {
+                return state;
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, Object> resolveToolCallMetadata(
+            String toolCallId, Map<String, Object> messageMetadata) {
+        Object raw = readToolCallExtra(toolCallId, messageMetadata, METADATA_TOOL_CALL_METADATA);
+        if (!(raw instanceof Map<?, ?> map) || map.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                metadata.put(entry.getKey().toString(), entry.getValue());
+            }
+        }
+        return metadata;
+    }
+
+    private static Object readToolCallExtra(
+            String toolCallId, Map<String, Object> messageMetadata, String metadataKey) {
+        if (toolCallId == null
+                || toolCallId.isBlank()
+                || messageMetadata == null
+                || messageMetadata.isEmpty()) {
+            return null;
+        }
+        Object container = messageMetadata.get(metadataKey);
+        if (!(container instanceof Map<?, ?> map)) {
+            return null;
+        }
+        return map.get(toolCallId);
+    }
+
+    private InputContentSource toInputSource(Source source) {
+        if (source instanceof URLSource url) {
+            return new InputContentUrlSource(url.getUrl(), url.getMimeType());
+        }
+        if (source instanceof Base64Source data) {
+            return new InputContentDataSource(data.getData(), data.getMediaType());
+        }
+        throw new IllegalStateException("Unhandled Source type: " + source);
     }
 
     /**

@@ -188,7 +188,14 @@ class AguiModelTest {
 
         @Test
         void testJsonSerialization() throws JsonProcessingException {
-            AguiMessage msg = AguiMessage.assistantMessage("msg-1", "Hello");
+            AguiMessage msg =
+                    new AguiMessage(
+                            "msg-1",
+                            "assistant",
+                            new MessageContent.Text("Hello"),
+                            null,
+                            null,
+                            Map.of("traceId", "trace-1"));
 
             String json = JsonUtils.getJsonCodec().toJson(msg);
             assertTrue(json.contains("\"id\":\"msg-1\""));
@@ -199,6 +206,10 @@ class AguiModelTest {
             assertEquals(msg.getId(), deserialized.getId());
             assertEquals(msg.getRole(), deserialized.getRole());
             assertEquals("Hello", deserialized.getTextContent());
+            assertEquals("trace-1", deserialized.getMetadata().get("traceId"));
+            assertThrows(
+                    UnsupportedOperationException.class,
+                    () -> deserialized.getMetadata().put("another", "value"));
         }
 
         @Test

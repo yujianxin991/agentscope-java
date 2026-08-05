@@ -37,10 +37,12 @@ import io.agentscope.core.agui.model.TextInputContent;
 import io.agentscope.core.agui.model.VideoInputContent;
 import io.agentscope.core.message.AudioBlock;
 import io.agentscope.core.message.Base64Source;
+import io.agentscope.core.message.DataBlock;
 import io.agentscope.core.message.ImageBlock;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolCallState;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
@@ -73,6 +75,24 @@ class AguiMessageConverterTest {
         assertEquals("msg-1", msg.getId());
         assertEquals(MsgRole.USER, msg.getRole());
         assertEquals("Hello, world!", msg.getTextContent());
+    }
+
+    @Test
+    void testMessageMetadataRoundTrips() {
+        AguiMessage aguiMsg =
+                new AguiMessage(
+                        "msg-metadata",
+                        "user",
+                        new MessageContent.Text("Hello"),
+                        null,
+                        null,
+                        Map.of("documents", List.of(Map.of("key", "report.pdf"))));
+
+        Msg msg = converter.toMsg(aguiMsg);
+        AguiMessage convertedBack = converter.toAguiMessage(msg);
+
+        assertEquals(aguiMsg.getMetadata(), msg.getMetadata());
+        assertEquals(aguiMsg.getMetadata(), convertedBack.getMetadata());
     }
 
     @Test
@@ -165,6 +185,39 @@ class AguiMessageConverterTest {
         AguiToolCall tc = aguiMsg.getToolCalls().get(0);
         assertEquals("tc-2", tc.getId());
         assertEquals("calculate", tc.getFunction().getName());
+    }
+
+    @Test
+    void testToolCallStateAndMetadataRoundTrip() {
+        Msg original =
+                Msg.builder()
+                        .id("msg-tool-extras")
+                        .role(MsgRole.ASSISTANT)
+                        .content(
+                                ToolUseBlock.builder()
+                                        .id("tc-extras")
+                                        .name("publish")
+                                        .input(Map.of("target", "pre"))
+                                        .state(ToolCallState.ASKING)
+                                        .metadata(Map.of("approvalId", "approval-1"))
+                                        .build())
+                        .build();
+
+        AguiMessage agui = converter.toAguiMessage(original);
+        Msg convertedBack = converter.toMsg(agui);
+
+        assertEquals(
+                "asking",
+                ((Map<?, ?>) agui.getMetadata().get(AguiMessageConverter.METADATA_TOOL_CALL_STATES))
+                        .get("tc-extras"));
+        ToolUseBlock converted = convertedBack.getFirstContentBlock(ToolUseBlock.class);
+        assertNotNull(converted);
+        assertEquals(ToolCallState.ASKING, converted.getState());
+        assertEquals("approval-1", converted.getMetadata().get("approvalId"));
+        assertFalse(
+                convertedBack
+                        .getMetadata()
+                        .containsKey(AguiMessageConverter.METADATA_TOOL_CALL_STATES));
     }
 
     @Test
@@ -566,7 +619,7 @@ class AguiMessageConverterTest {
     }
 
     @Test
-    void testConvertDocumentInputContentIsRejectedForUrlSource() {
+    void testConvertDocumentInputContentWithUrlSource() {
         AguiMessage aguiMsg =
                 AguiMessage.userMessage(
                         "msg-1",
@@ -575,24 +628,66 @@ class AguiMessageConverterTest {
                                         new InputContentUrlSource("https://example.com/doc.pdf"),
                                         null)));
 
-        IllegalStateException exception =
-                assertThrows(IllegalStateException.class, () -> converter.toMsg(aguiMsg));
-        assertTrue(exception.getMessage().startsWith("Unhandled InputContent type:"));
+        Msg msg = converter.toMsg(aguiMsg);
+
+        DataBlock block = msg.getFirstContentBlock(DataBlock.class);
+        assertNotNull(block);
+        assertEquals("https://example.com/doc.pdf", ((URLSource) block.getSource()).getUrl());
     }
 
     @Test
-    void testConvertDocumentInputContentIsRejectedForDataSource() {
+    void testConvertDocumentInputContentWithDataSourceAndMetadata() {
         AguiMessage aguiMsg =
                 AguiMessage.userMessage(
                         "msg-1",
                         List.of(
                                 new DocumentInputContent(
                                         new InputContentDataSource("dGVzdA==", "application/pdf"),
-                                        null)));
+                                        Map.of("id", "doc-1", "fileName", "report.pdf"))));
 
-        IllegalStateException exception =
-                assertThrows(IllegalStateException.class, () -> converter.toMsg(aguiMsg));
-        assertTrue(exception.getMessage().startsWith("Unhandled InputContent type:"));
+        Msg msg = converter.toMsg(aguiMsg);
+
+        DataBlock block = msg.getFirstContentBlock(DataBlock.class);
+        assertNotNull(block);
+        assertEquals("doc-1", block.getId());
+        assertEquals("report.pdf", block.getName());
+        assertEquals("application/pdf", ((Base64Source) block.getSource()).getMediaType());
+    }
+
+    @Test
+    void testConvertMsgStructuredContentToAguiMessage() {
+        Msg msg =
+                Msg.builder()
+                        .id("msg-structured")
+                        .role(MsgRole.USER)
+                        .content(
+                                List.of(
+                                        TextBlock.builder().text("Review the document").build(),
+                                        ImageBlock.builder()
+                                                .source(
+                                                        new URLSource(
+                                                                "https://example.com/image.png",
+                                                                "image/png"))
+                                                .build(),
+                                        DataBlock.builder()
+                                                .id("doc-1")
+                                                .name("report.pdf")
+                                                .source(
+                                                        new Base64Source(
+                                                                "application/pdf", "dGVzdA=="))
+                                                .build()))
+                        .build();
+
+        AguiMessage agui = converter.toAguiMessage(msg);
+
+        assertTrue(agui.getContent() instanceof MessageContent.Blocks);
+        List<?> parts = ((MessageContent.Blocks) agui.getContent()).parts();
+        assertEquals(3, parts.size());
+        ImageInputContent image = (ImageInputContent) parts.get(1);
+        assertEquals("image/png", ((InputContentUrlSource) image.source()).mimeType());
+        DocumentInputContent document = (DocumentInputContent) parts.get(2);
+        assertEquals("doc-1", document.metadata().get("id"));
+        assertEquals("report.pdf", document.metadata().get("fileName"));
     }
 
     @Test

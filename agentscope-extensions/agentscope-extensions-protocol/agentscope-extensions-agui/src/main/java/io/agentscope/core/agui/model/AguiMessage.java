@@ -18,7 +18,9 @@ package io.agentscope.core.agui.model;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -46,6 +48,7 @@ public class AguiMessage {
     private final MessageContent content;
     private final List<AguiToolCall> toolCalls;
     private final String toolCallId;
+    private final Map<String, Object> metadata;
 
     /**
      * Creates a new AguiMessage.
@@ -56,13 +59,36 @@ public class AguiMessage {
      * @param toolCalls Tool calls for assistant messages (optional)
      * @param toolCallId Tool call ID for tool messages (optional)
      */
+    public AguiMessage(
+            String id,
+            String role,
+            MessageContent content,
+            List<AguiToolCall> toolCalls,
+            String toolCallId) {
+        this(id, role, content, toolCalls, toolCallId, null);
+    }
+
+    /**
+     * Creates a new AguiMessage with optional application metadata.
+     *
+     * <p>Metadata is transported without affecting protocol semantics. Applications can use it
+     * to preserve message-level state while converting between AG-UI and AgentScope messages.
+     *
+     * @param id The unique message ID
+     * @param role The message role (user, assistant, system, tool)
+     * @param content The message content (plain text or structured blocks), may be null
+     * @param toolCalls Tool calls for assistant messages (optional)
+     * @param toolCallId Tool call ID for tool messages (optional)
+     * @param metadata Optional application metadata
+     */
     @JsonCreator
     public AguiMessage(
             @JsonProperty("id") String id,
             @JsonProperty("role") String role,
             @JsonProperty("content") MessageContent content,
             @JsonProperty("toolCalls") List<AguiToolCall> toolCalls,
-            @JsonProperty("toolCallId") String toolCallId) {
+            @JsonProperty("toolCallId") String toolCallId,
+            @JsonProperty("metadata") Map<String, Object> metadata) {
         this.id = Objects.requireNonNull(id, "id cannot be null");
         this.role = Objects.requireNonNull(role, "role cannot be null");
         this.content = content;
@@ -71,6 +97,10 @@ public class AguiMessage {
                         ? Collections.unmodifiableList(toolCalls)
                         : Collections.emptyList();
         this.toolCallId = toolCallId;
+        this.metadata =
+                metadata != null && !metadata.isEmpty()
+                        ? Collections.unmodifiableMap(new LinkedHashMap<>(metadata))
+                        : Collections.emptyMap();
     }
 
     /**
@@ -245,6 +275,15 @@ public class AguiMessage {
     }
 
     /**
+     * Get application-defined message metadata.
+     *
+     * @return An immutable metadata map, never null
+     */
+    public Map<String, Object> getMetadata() {
+        return metadata;
+    }
+
+    /**
      * Check if this is a user message.
      *
      * @return true if role is "user"
@@ -301,7 +340,9 @@ public class AguiMessage {
                 + toolCalls
                 + ", toolCallId='"
                 + toolCallId
-                + "'}";
+                + "', metadataKeys="
+                + metadata.keySet()
+                + "}";
     }
 
     @Override
@@ -313,11 +354,12 @@ public class AguiMessage {
                 && Objects.equals(role, that.role)
                 && Objects.equals(content, that.content)
                 && Objects.equals(toolCalls, that.toolCalls)
-                && Objects.equals(toolCallId, that.toolCallId);
+                && Objects.equals(toolCallId, that.toolCallId)
+                && Objects.equals(metadata, that.metadata);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, role, content, toolCalls, toolCallId);
+        return Objects.hash(id, role, content, toolCalls, toolCallId, metadata);
     }
 }
