@@ -20,7 +20,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <parent>
-        <groupId>io.agentscope</groupId>
+        <groupId>com.qiyi.vip.agentscope</groupId>
         <artifactId>agentscope-examples</artifactId>
         <version>${revision}</version>
         <relativePath>../pom.xml</relativePath>
@@ -66,89 +66,89 @@
     <dependencies>
         <!-- AgentScope Core -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-harness</artifactId>
         </dependency>
 
         <!-- DashScope model implementation and MultiModalTool -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-model-dashscope</artifactId>
         </dependency>
 
         <!-- RAG Extensions -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-rag-dify</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-rag-ragflow</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-higress</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-rag-haystack</artifactId>
         </dependency>
 
         <!-- Simple RAG Extension (includes PgVectorStore, DashScopeTextEmbedding, etc.) -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-rag-simple</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-rag-bailian</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-mem0</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-reme</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-memory-bailian</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-studio</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-model-openai</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-model-anthropic</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-model-gemini</artifactId>
         </dependency>
 
         <!-- Git-based Skill Repository -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-skill-git-repository</artifactId>
         </dependency>
 
         <!-- Redis State Store (for distributed shared-store examples) -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-extensions-redis</artifactId>
         </dependency>
 

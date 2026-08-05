@@ -20,7 +20,7 @@
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>io.agentscope</groupId>
+        <groupId>com.qiyi.vip.agentscope</groupId>
         <artifactId>agentscope-spring-boot-starters</artifactId>
         <version>${revision}</version>
     </parent>
@@ -38,7 +38,7 @@
     <dependencies>
         <!-- AgentScope Core -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope-core</artifactId>
             <optional>true</optional>
             <scope>provided</scope>
@@ -46,7 +46,7 @@
 
         <!-- Core AgentScope library -->
         <dependency>
-            <groupId>io.agentscope</groupId>
+            <groupId>com.qiyi.vip.agentscope</groupId>
             <artifactId>agentscope</artifactId>
         </dependency>
 
